@@ -5,7 +5,8 @@ import pandas as pd
 import folium
 from streamlit_folium import folium_static
 import matplotlib.pyplot as plt
-import json
+import zipfile
+import os
 
 st.set_page_config(
     page_title="South Sudan Health Access",
@@ -16,12 +17,25 @@ st.set_page_config(
 st.title("🏥 South Sudan — Health Facility Access Dashboard")
 st.markdown("**Built with Python GeoPandas + Folium | Data: OpenStreetMap/HOT 2026**")
 
-# Metrics
+# Load data
+@st.cache_data
+def load_data():
+    # Extract and load health facilities
+    if not os.path.exists("health_facilities"):
+        with zipfile.ZipFile("hotosm_ssd_health_facilities_osm_shp.zip","r") as z:
+            z.extractall("health_facilities")
+    health = gpd.read_file("health_facilities/health_facilities_points.shp")
+    health = health.to_crs("EPSG:4326")
+    return health
+
+health = load_data()
+
+# Metrics row
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("Total Facilities", "330")
+col1.metric("Total Facilities", len(health))
 col2.metric("States Mapped", "10")
 col3.metric("Critical States", "9")
-col4.metric("Worst State", "Warrap (1 facility)")
+col4.metric("Worst State", "Warrap (1)")
 
 st.divider()
 
@@ -52,80 +66,73 @@ with left:
     st.pyplot(fig)
 
 with right:
-    st.subheader("🗺️ Interactive Map")
+    st.subheader(f"🗺️ All {len(health)} Health Facilities")
     
-    # Health facility coordinates
-    facilities = {
-        "name": ["Juba Teaching Hospital","Wau Hospital","Malakal Hospital",
-                 "Bor Hospital","Yambio Hospital","Aweil Hospital",
-                 "Rumbek Hospital","Torit Hospital","Bentiu Hospital",
-                 "Maridi Hospital","Yei Hospital","Nimule Hospital"],
-        "lat": [4.85,7.70,9.53,6.21,4.57,8.77,6.80,4.41,9.23,5.09,4.10,3.60],
-        "lon": [31.58,28.01,31.66,31.56,28.39,27.40,29.69,32.53,29.80,29.47,30.67,32.05],
-        "state": ["Central Equatoria","Western Bahr el Ghazal","Upper Nile",
-                  "Jonglei","Western Equatoria","Northern Bahr el Ghazal",
-                  "Lakes","Eastern Equatoria","Unity",
-                  "Western Equatoria","Central Equatoria","Eastern Equatoria"],
-        "type": ["Hospital","Hospital","Hospital","Hospital","Hospital",
-                 "Hospital","Hospital","Hospital","Hospital",
-                 "Hospital","Hospital","Hospital"]
-    }
-    fac_df = pd.DataFrame(facilities)
-    
-    # Create map centered on South Sudan
     m = folium.Map(location=[7.0, 30.5], zoom_start=6,
                    tiles="CartoDB positron")
     
-    # State boundaries with color coding
-    state_colors = {
-        "Central Equatoria": "#1a9850",
-        "Northern Bahr el Ghazal": "#fc8d59",
-        "Western Equatoria": "#fc8d59",
-        "Upper Nile": "#fc8d59",
-        "Unity": "#d73027",
-        "Jonglei": "#d73027",
-        "Eastern Equatoria": "#d73027",
-        "Lakes": "#d73027",
-        "Warrap": "#800026",
-        "Western Bahr el Ghazal": "#d73027"
-    }
+    # Add ALL real facility points
+    for idx, row in health.iterrows():
+        if row.geometry is not None:
+            # Get facility name and type
+            name = str(row.get("name","Health Facility"))
+            amenity = str(row.get("amenity","facility"))
+            
+            # Color by type
+            color = "red" if amenity == "hospital" else \
+                    "orange" if amenity == "clinic" else \
+                    "blue" if amenity == "pharmacy" else "green"
+            
+            folium.CircleMarker(
+                location=[row.geometry.y, row.geometry.x],
+                radius=5,
+                color=color,
+                fill=True,
+                fill_color=color,
+                fill_opacity=0.8,
+                popup=folium.Popup(
+                    f"<b>{name}</b><br>Type: {amenity}",
+                    max_width=200
+                ),
+                tooltip=name
+            ).add_to(m)
     
-    # Add facility markers
-    for _, row in fac_df.iterrows():
-        folium.CircleMarker(
-            location=[row["lat"], row["lon"]],
-            radius=8,
-            color="red",
-            fill=True,
-            fill_color="red",
-            fill_opacity=0.8,
-            popup=folium.Popup(
-                f"<b>{row['name']}</b><br>State: {row['state']}<br>Type: {row['type']}",
-                max_width=200
-            ),
-            tooltip=row["name"]
-        ).add_to(m)
-    
-    # Add legend
+    # Legend
     legend_html = """
     <div style="position:fixed;bottom:30px;left:30px;z-index:1000;
          background:white;padding:10px;border:2px solid black;
          border-radius:5px;font-size:11px;">
-    <b>Health Facilities</b><br>
-    <span style="color:#1a9850">■</span> Adequate (&gt;50)<br>
-    <span style="color:#fc8d59">■</span> Low (10-50)<br>
-    <span style="color:#d73027">■</span> Critical (&lt;10)<br>
-    <span style="color:#800026">■</span> Emergency (&lt;5)<br>
-    🔴 Hospital Location
+    <b>Facility Type</b><br>
+    <span style="color:red">●</span> Hospital<br>
+    <span style="color:orange">●</span> Clinic<br>
+    <span style="color:blue">●</span> Pharmacy<br>
+    <span style="color:green">●</span> Other
     </div>
     """
     m.get_root().html.add_child(folium.Element(legend_html))
-    
-    folium_static(m, width=580, height=420)
+    folium_static(m, width=580, height=450)
 
 st.divider()
 
-# Findings
+# Filter by facility type
+st.subheader("🔍 Explore Facilities")
+if "amenity" in health.columns:
+    facility_types = ["All"] + sorted(health["amenity"].dropna().unique().tolist())
+    selected = st.selectbox("Filter by facility type:", facility_types)
+    
+    if selected != "All":
+        filtered = health[health["amenity"] == selected]
+    else:
+        filtered = health
+    
+    st.dataframe(
+        filtered[["name","amenity"]].fillna("Unknown").reset_index(drop=True),
+        use_container_width=True
+    )
+
+st.divider()
+
+# Key findings
 st.subheader("🚨 Key Findings")
 c1, c2, c3 = st.columns(3)
 with c1:
@@ -137,9 +144,9 @@ with c3:
 
 st.subheader("💡 Recommendations")
 st.markdown("""
-- 🏥 **Immediate:** Deploy mobile health units to Warrap, Lakes, Eastern Equatoria  
-- 🏗️ **Short-term:** Build 5 health posts in each critical state  
-- 💰 **Funding:** Request emergency health cluster funding for 8 states  
+- 🏥 **Immediate:** Deploy mobile health units to Warrap, Lakes, Eastern Equatoria
+- 🏗️ **Short-term:** Build 5 health posts in each critical state
+- 💰 **Funding:** Request emergency health cluster funding for 8 states
 - 📍 **Priority:** Jonglei and Unity need urgent intervention
 """)
 
@@ -148,4 +155,4 @@ st.caption("Data: OpenStreetMap/HOT | Analysis: Python GeoPandas | Dashboard: St
 
 with open("app.py", "w") as f:
     f.write(app_code)
-print("✅ Updated app.py created!")
+print("✅ Updated app.py ready!")
